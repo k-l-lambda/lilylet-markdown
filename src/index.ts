@@ -46,6 +46,9 @@ export interface LilyletPluginOptions {
     pageWidth?: number;
     pageHeight?: number;
     adjustPageHeight?: boolean;
+    /** Horizontal page margins, in the same units as pageWidth. */
+    pageMarginLeft?: number;
+    pageMarginRight?: number;
     border?: number;
     [key: string]: unknown;
   };
@@ -81,6 +84,10 @@ const DEFAULT_OPTIONS: Required<LilyletPluginOptions> = {
     scale: 40,
     adjustPageHeight: true,
     pageWidth: 2000,
+    // A reasonable horizontal page margin so the music keeps breathing room from
+    // the container edges (5% of pageWidth on each side).
+    pageMarginLeft: 100,
+    pageMarginRight: 100,
   },
   langAliases: ['lilylet', 'lyl'],
   containerClass: 'lilylet-container',
@@ -114,6 +121,69 @@ function escapeHtml(str: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#039;');
+}
+
+/**
+ * Trim and center a score that Verovio laid out as a single system narrower than
+ * the page ("less than one line").
+ *
+ * Verovio left-aligns such a system and pads the right with empty space, so in a
+ * block container the music clings to the left edge. When the whole score is one
+ * system that does not fill the page, trim the right-hand whitespace down to match
+ * the left page margin and center the (now narrow) SVG, so a short snippet sits in
+ * the middle at its natural size. Multi-system scores — which already fill the
+ * width — are returned unchanged.
+ *
+ * Operates on the SVG string (no DOM): a single system renders as one outer
+ * `<svg width="Wpx">` wrapping one `<svg class="definition-scale" viewBox="x y w h">`,
+ * whose `<g class="page-margin" transform="translate(mLeft, mTop)">` offsets the
+ * content; staff lines run from local x=0 to the system's right edge.
+ */
+function centerShortSystem(svg: string): string {
+  // Only a single-system layout can be "less than one line".
+  if ((svg.match(/class="system"/g) || []).length !== 1) return svg;
+
+  // Engraving viewBox width of the inner definition-scale <svg>.
+  const vb = svg.match(/<svg\b[^>]*class="definition-scale"[^>]*\bviewBox="-?[\d.]+ -?[\d.]+ ([\d.]+) [\d.]+"/);
+  if (!vb) return svg;
+  const vbW = parseFloat(vb[1]);
+
+  // Left page margin (engraving units) = the page-margin group's x translation.
+  const pm = svg.match(/<g class="page-margin" transform="translate\((-?[\d.]+),\s*-?[\d.]+\)"/);
+  if (!pm) return svg;
+  const leftMargin = parseFloat(pm[1]);
+
+  // System width = rightmost staff-line endpoint. Staff lines are the only paths
+  // that start at local x=0 with stroke-width 13, so "M0 … L<right>" is unambiguous
+  // (other attributes such as stroke="currentColor" may sit in between).
+  const staffRights = [...svg.matchAll(/<path d="M0 -?[\d.]+ L([\d.]+) -?[\d.]+"[^>]*?\bstroke-width="13"/g)]
+    .map(m => parseFloat(m[1]));
+  if (!staffRights.length) return svg;
+  const systemWidth = Math.max(...staffRights);
+
+  // A full line fills (viewBox − both margins, assumed symmetric); leave it alone.
+  if (systemWidth >= vbW - leftMargin * 2 - 1) return svg;
+
+  // The content starts leftMargin in from x=0, so a crop width of
+  // systemWidth + 2·leftMargin keeps the right pad equal to the left. The viewBox
+  // origin and height stay put, so nothing needs re-positioning.
+  const cropW = systemWidth + leftMargin * 2;
+
+  // Scale the outer pixel width by the same factor (units-per-pixel unchanged → no
+  // distortion) and center the now-narrow SVG regardless of the container's CSS.
+  let out = svg.replace(
+    /<svg\b[^>]*?\bwidth="([\d.]+)px"/,
+    (m, w) => {
+      const scaled = +(parseFloat(w) * cropW / vbW).toFixed(2);
+      return m.replace(`width="${w}px"`, `width="${scaled}px" style="display:block;margin-left:auto;margin-right:auto"`);
+    }
+  );
+  // Shrink the engraving viewBox width (x, y and height unchanged).
+  out = out.replace(
+    /(<svg\b[^>]*class="definition-scale"[^>]*\bviewBox="-?[\d.]+ -?[\d.]+ )[\d.]+( [\d.]+")/,
+    `$1${cropW}$2`,
+  );
+  return out;
 }
 
 /**
@@ -174,7 +244,7 @@ async function renderLilylet(
     }
 
     // Render to SVG
-    const svg = verovioToolkit.renderToSVG(1);
+    const svg = centerShortSystem(verovioToolkit.renderToSVG(1));
 
     return `<div class="${containerClass}" data-lilylet${playableAttr}${sourceAttr}${meiAttr}>${svg}</div>`;
 
