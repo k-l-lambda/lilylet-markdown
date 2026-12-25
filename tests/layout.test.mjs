@@ -18,6 +18,10 @@ const outerTag = (svg) => svg.match(/<svg\b[^>]*>/)[0];
 const viewBox = (svg) => svg.match(/class="definition-scale"[^>]*viewBox="(-?[\d.]+) (-?[\d.]+) ([\d.]+) ([\d.]+)"/)
   .slice(1).map(Number); // [x, y, w, h]
 const systemCount = (svg) => (svg.match(/class="system"/g) || []).length;
+// Verovio emits one horizontal staff-line path per measure segment, so the
+// system's right edge is the furthest right endpoint across all segments.
+const contentRight = (svg) => Math.max(...[...svg.matchAll(/<path d="M-?[\d.]+ (-?[\d.]+) L([\d.]+) (-?[\d.]+)"[^>]*?\bstroke-width="13"/g)]
+  .filter((m) => m[1] === m[3]).map((m) => Number(m[2])));
 
 test('a short single-system score is trimmed and centered', {timeout: 30000}, async () => {
   const toolkit = await initVerovio();
@@ -39,9 +43,27 @@ test('a short single-system score is trimmed and centered', {timeout: 30000}, as
     // Symmetric horizontal margin: left pad (page-margin x) equals the right pad
     // (viewBox width − content right edge).
     const leftPad = Number(svg.match(/class="page-margin" transform="translate\((-?[\d.]+),/)[1]);
-    const contentRight = Math.max(...[...svg.matchAll(/<path d="M0 -?[\d.]+ L([\d.]+) -?[\d.]+"[^>]*?\bstroke-width="13"/g)].map((m) => Number(m[1])));
-    const rightPad = vbW - (leftPad + contentRight);
+    const rightPad = vbW - (leftPad + contentRight(svg));
     assert.ok(Math.abs(leftPad - rightPad) < 1, `left pad ${leftPad} ≈ right pad ${rightPad}`);
+  } finally {toolkit.destroy();}
+});
+
+test('a multi-measure single system is not cropped to its first measure', {timeout: 30000}, async () => {
+  const toolkit = await initVerovio();
+  try {
+    // Staff lines are emitted as one path segment per measure; cropping to the
+    // first segment used to hide measures 2–5 of a single-system score.
+    const svg = await renderSvg(toolkit, '\\time 4/4 c4 d e f | g4 a b c | c4 d e f | g4 a b c | c4 d e f |');
+    assert.equal(systemCount(svg), 1, 'lays out as one system');
+
+    const [, , vbW] = viewBox(svg);
+    const leftPad = Number(svg.match(/class="page-margin" transform="translate\((-?[\d.]+),/)[1]);
+    const right = contentRight(svg);
+    assert.ok(right > 4000, `detects the full multi-measure system width (${right})`);
+    assert.ok(vbW >= leftPad + right, `viewBox width ${vbW} includes content right edge ${right}`);
+    if (vbW < FULL_PAGE_UNITS) {
+      assert.ok(Math.abs(vbW - (leftPad + right) - leftPad) < 1, 'keeps symmetric margins when trimmed');
+    }
   } finally {toolkit.destroy();}
 });
 

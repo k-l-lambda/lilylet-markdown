@@ -153,11 +153,14 @@ function centerShortSystem(svg: string): string {
   if (!pm) return svg;
   const leftMargin = parseFloat(pm[1]);
 
-  // System width = rightmost staff-line endpoint. Staff lines are the only paths
-  // that start at local x=0 with stroke-width 13, so "M0 … L<right>" is unambiguous
-  // (other attributes such as stroke="currentColor" may sit in between).
-  const staffRights = [...svg.matchAll(/<path d="M0 -?[\d.]+ L([\d.]+) -?[\d.]+"[^>]*?\bstroke-width="13"/g)]
-    .map(m => parseFloat(m[1]));
+  // System width = rightmost staff-line endpoint. Verovio draws staff lines per
+  // measure segment (M0→L{w1}, M{w1}→L{w2}, …), so the system ends at the furthest
+  // right end, not the end of the segment starting at x=0 (that is only the first
+  // measure). Staff lines are horizontal paths with stroke-width 13; match any
+  // horizontal segment and keep its right endpoint.
+  const staffRights = [...svg.matchAll(/<path d="M-?[\d.]+ (-?[\d.]+) L([\d.]+) (-?[\d.]+)"[^>]*?\bstroke-width="13"/g)]
+    .filter(m => m[1] === m[3])
+    .map(m => parseFloat(m[2]));
   if (!staffRights.length) return svg;
   const systemWidth = Math.max(...staffRights);
 
